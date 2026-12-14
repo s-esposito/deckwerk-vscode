@@ -75,10 +75,12 @@ function setUp() {
 /** The extension's settings, as the `vscode` stub reports them. */
 globalThis.deckwerkConfig = { path: checkout, nodePath: path.dirname(process.execPath) };
 
-function newPool() {
+const pools = [];
+function newPool(extensionDir = repo) {
   const { ServerPool } = require(path.join(tmp, "server.cjs"));
   const lines = [];
-  const pool = new ServerPool(repo, { appendLine: (line) => lines.push(line), show: () => undefined });
+  const pool = new ServerPool(extensionDir, { appendLine: (line) => lines.push(line), show: () => undefined });
+  pools.push(pool);
   return { pool, lines };
 }
 
@@ -96,6 +98,16 @@ const tests = {
     assert.ok(fs.existsSync(savedFile), "the server was asked to save (SIGTERM)");
     assert.ok(!alive(pid));
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`), "the proxy is closed");
+  },
+
+  async "a deck is not shown before the bridge is up"() {
+    const slow = path.join(tmp, "slow-extension", "out");
+    fs.mkdirSync(slow, { recursive: true });
+    const bridge = JSON.stringify(path.join(repo, "out", "bridge.mjs"));
+    fs.writeFileSync(path.join(slow, "bridge.mjs"), `setTimeout(() => import(${bridge}), 1000);`);
+    const { pool } = newPool(path.dirname(slow));
+    const port = await pool.acquire(library);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
   },
 
   async "a server that fails to start says why"() {
@@ -213,8 +225,11 @@ Object.assign(tests, {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "deck.json"), "{}");
     }
+    let changes = 0;
+    recent.onDidChange(() => changes++);
     await recent.add(a);
     await recent.add(b);
+    assert.equal(changes, 2, "the sidebar is told");
     assert.deepEqual(recent.list(), [b, a]);
     const link = path.join(tmp, "decks-link");
     fs.symlinkSync(path.join(tmp, "decks"), link);
@@ -250,6 +265,8 @@ async function main() {
       failed++;
       console.log(`FAIL ${name}\n${error.stack}`);
     }
+    // A failed test must not leave its server to the next one.
+    await Promise.all(pools.splice(0).map((pool) => pool.dispose()));
   }
   fs.rmSync(tmp, { recursive: true, force: true });
   process.exit(failed ? 1 : 0);

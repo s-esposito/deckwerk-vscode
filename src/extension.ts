@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { activeDeckUrl, showDeck } from "./panel";
-import { RecentDecks, showMenu } from "./recent";
+import { RecentDecks, createRecentView, showMenu } from "./recent";
 import { ServerPool } from "./server";
 import { checkSetup } from "./setup";
 
@@ -54,6 +54,7 @@ export function activate(context: vscode.ExtensionContext) {
   context.subscriptions.push(
     log,
     menuButton,
+    createRecentView(recent),
     vscode.window.registerCustomEditorProvider("deckwerk.deck", deckEditor, {
       webviewOptions: { retainContextWhenHidden: true },
       supportsMultipleEditorsPerDocument: true,
@@ -66,6 +67,8 @@ export function activate(context: vscode.ExtensionContext) {
       if (!target) return browse();
       openDeck(path.basename(target.fsPath) === "deck.json" ? path.dirname(target.fsPath) : target.fsPath);
     }),
+    vscode.commands.registerCommand("deckwerk.browse", browse),
+    vscode.commands.registerCommand("deckwerk.removeRecent", (deckDir: string) => recent.remove(deckDir)),
     vscode.commands.registerCommand("deckwerk.openRecent", () =>
       showMenu(recent, { open: openDeck, browse, checkSetup: () => reportSetup(log) }),
     ),

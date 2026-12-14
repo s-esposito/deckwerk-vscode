@@ -20,6 +20,7 @@ import { LINUX, LOOPBACK_UP, bundledTools, clientPage, isolated, readSetup, stal
 
 const INNER_PORT = 5800;
 const READY_TIMEOUT_MS = 120_000;
+const BRIDGE_TIMEOUT_MS = 10_000;
 const IDLE_STOP_MS = 30_000;
 /** How much of the server's stderr a start failure quotes. */
 const ERROR_TAIL_LINES = 15;
@@ -33,6 +34,14 @@ function freePort(): Promise<number> {
       probe.close(() => resolve(port));
     });
   });
+}
+
+/** The bridge starts alongside the server, and may be the later of the two. */
+async function socketReady(socketPath: string): Promise<void> {
+  for (const end = Date.now() + BRIDGE_TIMEOUT_MS; !fs.existsSync(socketPath); ) {
+    if (Date.now() > end) throw new Error("The bridge to the DeckWerk server did not start");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
 }
 
 /** Per-user state: unix sockets, and which window serves which library. */
@@ -146,6 +155,7 @@ class DeckServer {
           setTimeout(() => fail(`DeckWerk server exited (${signal ?? `code ${code}`})`), 200);
         });
       });
+      await socketReady(socketPath);
     } catch (err) {
       killGroup(child, "SIGKILL");
       fs.rmSync(runDir, { recursive: true, force: true });

@@ -2,7 +2,7 @@
   "name": "deckwerk-vscode",
   "displayName": "DeckWerk",
   "description": "Open DeckWerk slide decks in a VS Code editor tab: the full DeckWerk editor, served by a private collab server on the extension host.",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "publisher": "s-esposito",
   "license": "MIT",
   "repository": {
@@ -30,6 +30,18 @@
         "category": "DeckWerk"
       },
       {
+        "command": "deckwerk.browse",
+        "title": "Open Deck…",
+        "category": "DeckWerk",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "deckwerk.removeRecent",
+        "title": "Remove from Recent Decks",
+        "category": "DeckWerk",
+        "icon": "$(close)"
+      },
+      {
         "command": "deckwerk.openRecent",
         "title": "Open Recent…",
         "category": "DeckWerk"
@@ -37,7 +49,8 @@
       {
         "command": "deckwerk.checkSetup",
         "title": "Check Setup",
-        "category": "DeckWerk"
+        "category": "DeckWerk",
+        "icon": "$(checklist)"
       },
       {
         "command": "deckwerk.openInBrowser",
@@ -65,9 +78,56 @@
         {
           "command": "deckwerk.openInBrowser",
           "when": "activeWebviewPanelId == deckwerk.panel || activeCustomEditorId == deckwerk.deck"
+        },
+        {
+          "command": "deckwerk.removeRecent",
+          "when": "false"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "deckwerk.browse",
+          "when": "view == deckwerk.recent",
+          "group": "navigation@1"
+        },
+        {
+          "command": "deckwerk.checkSetup",
+          "when": "view == deckwerk.recent",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "deckwerk.removeRecent",
+          "when": "view == deckwerk.recent && viewItem == deck",
+          "group": "inline"
         }
       ]
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "deckwerk",
+          "title": "DeckWerk",
+          "icon": "media/deckwerk.svg"
+        }
+      ]
+    },
+    "views": {
+      "deckwerk": [
+        {
+          "id": "deckwerk.recent",
+          "name": "Recent Decks",
+          "icon": "media/deckwerk.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "deckwerk.recent",
+        "contents": "Decks you open in DeckWerk are listed here.\n[Open Deck…](command:deckwerk.browse)\nYou can also right-click a deck folder in the Explorer › Open in DeckWerk."
+      }
+    ],
     "customEditors": [
       {
         "viewType": "deckwerk.deck",

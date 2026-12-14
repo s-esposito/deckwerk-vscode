@@ -32,8 +32,9 @@ extension and DeckWerk's server run on the remote machine, only the UI is local.
 
 - Right-click a deck folder (or its `deck.json`) in the Explorer › **Open in DeckWerk**,
   or open a `deck.json` with *Open With… › DeckWerk*.
-- **DeckWerk** in the status bar (or **DeckWerk: Open Recent…** in the Command Palette)
-  lists the decks opened last, to open one again.
+- The **DeckWerk** icon in the Activity Bar (the sidebar's icon strip) lists the decks
+  opened last, to open one again. So do **DeckWerk** in the status bar and
+  **DeckWerk: Open Recent…** in the Command Palette.
 - **Open in Browser** (editor title bar) opens the same deck in your local browser,
   for true fullscreen presenting and the speaker view, which a webview cannot give.
 

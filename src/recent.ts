@@ -9,6 +9,9 @@ const KEY = "recentDecks";
 const MAX = 15;
 
 export class RecentDecks {
+  private readonly changed = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changed.event;
+
   constructor(private readonly store: vscode.Memento) {}
 
   /** The decks that still exist. One that is missing is kept, as its disk may only be unmounted. */
@@ -20,10 +23,12 @@ export class RecentDecks {
     const same = realPath(deckDir);
     const others = this.all().filter((dir) => realPath(dir) !== same);
     await this.store.update(KEY, [deckDir, ...others].slice(0, MAX));
+    this.changed.fire();
   }
 
   async remove(deckDir: string): Promise<void> {
     await this.store.update(KEY, this.all().filter((dir) => dir !== deckDir));
+    this.changed.fire();
   }
 
   private all(): string[] {
@@ -37,6 +42,32 @@ function realPath(dir: string): string {
   } catch {
     return dir;
   }
+}
+
+/** The sidebar's list of recent decks; an element is a deck folder. Its buttons are in package.json. */
+export function createRecentView(recent: RecentDecks): vscode.Disposable {
+  // Also when it is shown again: another window may have opened decks, or one may be gone.
+  const refresh = new vscode.EventEmitter<void>();
+  const view = vscode.window.createTreeView<string>("deckwerk.recent", {
+    treeDataProvider: {
+      onDidChangeTreeData: refresh.event,
+      getChildren: (parent) => (parent ? [] : recent.list()),
+      getTreeItem: (deckDir) => ({
+        label: path.basename(deckDir),
+        description: tildify(path.dirname(deckDir)),
+        tooltip: deckDir,
+        iconPath: new vscode.ThemeIcon("preview"),
+        contextValue: "deck",
+        command: { command: "deckwerk.open", title: "Open in DeckWerk", arguments: [vscode.Uri.file(deckDir)] },
+      }),
+    },
+  });
+  return vscode.Disposable.from(
+    view,
+    refresh,
+    recent.onDidChange(() => refresh.fire()),
+    view.onDidChangeVisibility(({ visible }) => visible && refresh.fire()),
+  );
 }
 
 interface Item extends vscode.QuickPickItem {
