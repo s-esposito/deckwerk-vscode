@@ -32,6 +32,8 @@ extension and DeckWerk's server run on the remote machine, only the UI is local.
 
 - Right-click a deck folder (or its `deck.json`) in the Explorer › **Open in DeckWerk**,
   or open a `deck.json` with *Open With… › DeckWerk*.
+- **DeckWerk** in the status bar (or **DeckWerk: Open Recent…** in the Command Palette)
+  lists the decks opened last, to open one again.
 - **Open in Browser** (editor title bar) opens the same deck in your local browser,
   for true fullscreen presenting and the speaker view, which a webview cannot give.
 
@@ -76,6 +78,13 @@ DeckWerk itself is used as is.
   (Ctrl+P etc.); click outside the tab first.
 
 ## Troubleshooting
+
+**DeckWerk: Check Setup** (Command Palette, or the status bar menu) tests everything the
+server needs, one by one, and says what to do about each problem in *Output › DeckWerk*.
+
+**"DeckWerk's packages do not match…" / "browser client is older than its source"**: the
+checkout was updated (`git pull`) but not rebuilt. Decks still open, but may misbehave:
+repeat the first setup step.
 
 **"DeckWerk server exited (code 1)"**: the tab shows the server's last output, and
 *Output › DeckWerk* all of it. If the reason is "importer failed", the importer environment is broken, usually because the Python it was

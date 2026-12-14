@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { ChildProcess, execFileSync, spawn } from "node:child_process";
+import { ChildProcess, spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -7,6 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
 import { Proxy, startProxy } from "./proxy";
+import { LINUX, LOOPBACK_UP, bundledTools, clientPage, isolated, readSetup, staleness } from "./setup";
 
 // One DeckWerk collab server per library (the folder holding the deck folders).
 //
@@ -22,10 +23,6 @@ const READY_TIMEOUT_MS = 120_000;
 const IDLE_STOP_MS = 30_000;
 /** How much of the server's stderr a start failure quotes. */
 const ERROR_TAIL_LINES = 15;
-// The namespace (and /proc, which the proxy reads) exist only on Linux. Elsewhere, e.g. a
-// local macOS VS Code, the server runs on loopback on a free port: single-user, so the
-// namespace and the uid check are not needed.
-const LINUX = process.platform === "linux";
 
 function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -64,23 +61,20 @@ class DeckServer {
     log: vscode.OutputChannel,
     onExit: () => void,
   ): Promise<DeckServer> {
-    const cfg = vscode.workspace.getConfiguration("deckwerk");
-    const checkout = cfg.get<string>("path")?.trim();
-    if (!checkout) throw new Error("Set `deckwerk.path` to your DeckWerk checkout.");
-    if (!fs.existsSync(path.join(checkout, "dist", "collab", "index.html"))) {
-      throw new Error(`No collab client in ${checkout}: run \`npm run build:collab\` there once.`);
+    const { checkout, nodeDir, node } = readSetup();
+    if (!fs.existsSync(clientPage(checkout))) {
+      throw new Error(`No browser client in ${checkout}: run \`npm run build:collab\` there once.`);
     }
-    const nodeDir = cfg.get<string>("nodePath")?.trim() ?? "";
-    const node = nodeDir ? path.join(nodeDir, "node") : "node";
-    let version: string;
-    try {
-      version = execFileSync(node, ["--version"], { encoding: "utf8" }).trim();
-    } catch {
-      throw new Error(`Cannot run \`${node}\`: set \`deckwerk.nodePath\` to a folder with Node >= 22.`);
-    }
-    if (Number(version.slice(1).split(".")[0]) < 22) {
-      throw new Error(`DeckWerk needs Node >= 22, \`${node}\` is ${version}: set \`deckwerk.nodePath\`.`);
-    }
+    // Only a warning: an outdated build usually still works.
+    void staleness(checkout).then(
+      (problems) => {
+        for (const problem of problems) {
+          log.appendLine(`[deckwerk] ${problem}`);
+          void vscode.window.showWarningMessage(problem);
+        }
+      },
+      (err) => log.appendLine(`[deckwerk] could not check the DeckWerk build: ${err}`),
+    );
 
     fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
     fs.chmodSync(STATE_DIR, 0o700);
@@ -97,10 +91,9 @@ class DeckServer {
     for (const key of ["ELECTRON_RUN_AS_NODE", "NODE_OPTIONS", "DISPLAY", "WAYLAND_DISPLAY"]) delete env[key];
 
     const innerPort = LINUX ? INNER_PORT : await freePort();
-    const ip = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip"].find((p) => fs.existsSync(p)) ?? "ip";
     // --no-tutorial: DeckWerk would otherwise write a `~tutorial` deck into the library.
     const script =
-      (LINUX ? `${ip} link set lo up && ` : "") +
+      (LINUX ? `${LOOPBACK_UP} && ` : "") +
       `{ "$1" "$2" "$3" ${innerPort} & exec "$1" "$4" ` +
       `--config vitest.config.ts scripts/collab-server.mts "$5" ` +
       `--host 127.0.0.1 --port ${innerPort} --no-local-agents --no-tutorial; }`;
@@ -115,11 +108,8 @@ class DeckServer {
     // Its own process group, so stopping it also stops the bridge and Electron helpers.
     // fd 3 is a pipe nobody writes to: it ends when this extension host dies, which is
     // how the bridge learns to stop a server we can no longer stop ourselves.
-    const [command, ...commandArgs] = [
-      ...(LINUX ? ["unshare", "--user", "--map-root-user", "--net"] : []),
-      ...["sh", "-c", script, "sh", ...args],
-    ];
-    const child = spawn(command, commandArgs, {
+    const [command, commandArgs] = isolated(script);
+    const child = spawn(command, [...commandArgs, "sh", ...args], {
       cwd: checkout,
       env,
       detached: true,
@@ -219,12 +209,7 @@ function ownerFileOf(root: string): string {
 function ffmpegShim(checkout: string, runDir: string): string {
   const bin = path.join(runDir, "bin");
   fs.mkdirSync(bin);
-  const arch = process.arch;
-  const tools: Record<string, string> = {
-    ffmpeg: path.join(checkout, "node_modules", "ffmpeg-static", "ffmpeg"),
-    ffprobe: path.join(checkout, "node_modules", "ffprobe-static", "bin", process.platform, arch, "ffprobe"),
-  };
-  for (const [name, target] of Object.entries(tools)) {
+  for (const [name, target] of Object.entries(bundledTools(checkout))) {
     if (fs.existsSync(target)) fs.symlinkSync(target, path.join(bin, name));
   }
   return bin;

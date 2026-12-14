@@ -1,4 +1,4 @@
-// Tests the server side of the extension (server.ts, proxy.ts, bridge.ts) without VS Code
+// Tests the extension below its UI (server.ts, proxy.ts, bridge.ts, setup.ts, recent.ts) without VS Code
 // or a DeckWerk checkout: `vscode` is a stub and the collab server is fake-vite-node.cjs,
 // but the namespace, the bridge, the proxy and the process handling are the real ones.
 //   npm test
@@ -14,6 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "deckwerk-vscode-test-"));
 const checkout = path.join(tmp, "checkout");
 const library = path.join(tmp, "library");
 const pidFile = path.join(tmp, "pid");
+const vscodeStub = path.join(tmp, "node_modules", "vscode.js");
 const savedFile = path.join(tmp, "saved");
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -32,6 +33,8 @@ async function until(what, condition) {
   }
   assert.fail(`timed out waiting for ${what}`);
 }
+/** Sets a file's modification time, in seconds from now. */
+const setModified = (file, seconds) => fs.utimesSync(file, Date.now() / 1000 + seconds, Date.now() / 1000 + seconds);
 const serverPid = () => Number(fs.readFileSync(pidFile, "utf8"));
 
 function setUp() {
@@ -39,24 +42,32 @@ function setUp() {
   fs.writeFileSync(path.join(checkout, "dist", "collab", "index.html"), "");
   fs.mkdirSync(path.join(checkout, "node_modules", ".bin"), { recursive: true });
   fs.copyFileSync(path.join(__dirname, "fake-vite-node.cjs"), path.join(checkout, "node_modules", ".bin", "vite-node"));
+  fs.mkdirSync(path.join(checkout, "scripts"));
+  fs.writeFileSync(path.join(checkout, "scripts", "collab-server.mts"), "");
+  fs.mkdirSync(path.join(checkout, "src", "shared"), { recursive: true });
+  fs.writeFileSync(path.join(checkout, "src", "shared", "deck.ts"), "");
+  setModified(path.join(checkout, "src", "shared", "deck.ts"), -60);
   fs.mkdirSync(library);
+  fs.mkdirSync(path.join(tmp, "node_modules"));
   fs.writeFileSync(
-    path.join(tmp, "vscode.cjs"),
+    vscodeStub,
     `class EventEmitter {
        listeners = new Set();
        event = (listener) => { this.listeners.add(listener); return { dispose: () => this.listeners.delete(listener) }; };
        fire(value) { for (const listener of this.listeners) listener(value); }
        dispose() { this.listeners.clear(); }
      }
-     module.exports = { EventEmitter, workspace: { getConfiguration: () => ({ get: (key) => globalThis.deckwerkConfig[key] }) } };`,
+     const window = { warnings: [], showWarningMessage: (text) => window.warnings.push(text) };
+     module.exports = { EventEmitter, window, workspace: { getConfiguration: () => ({ get: (key) => globalThis.deckwerkConfig[key] }) } };`,
   );
   esbuild.buildSync({
-    entryPoints: [path.join(repo, "src", "server.ts")],
+    entryPoints: ["server", "setup", "recent"].map((name) => path.join(repo, "src", `${name}.ts`)),
     bundle: true,
     platform: "node",
     format: "cjs",
-    alias: { vscode: path.join(tmp, "vscode.cjs") },
-    outfile: path.join(tmp, "server.cjs"),
+    external: ["vscode"],
+    outdir: tmp,
+    outExtension: { ".js": ".cjs" },
   });
   process.env.FAKE_DIR = tmp;
 }
@@ -146,9 +157,81 @@ const tests = {
   },
 };
 
+Object.assign(tests, {
+  async "an outdated DeckWerk build is noticed, and a server start warns about it"() {
+    const { staleness } = require(path.join(tmp, "setup.cjs"));
+    const { window } = require(vscodeStub);
+    const source = path.join(checkout, "src", "shared", "deck.ts");
+    const lock = (file, packages) => fs.writeFileSync(path.join(checkout, file), JSON.stringify({ packages }));
+    const wanted = {
+      "": { version: "1.0.0" },
+      "node_modules/a": { version: "1.0.0" },
+      "node_modules/other-platform": { version: "1.0.0", optional: true },
+    };
+    lock("package-lock.json", wanted);
+    lock("node_modules/.package-lock.json", { "node_modules/a": { version: "1.0.0" } });
+    assert.deepEqual(await staleness(checkout), []);
+
+    lock("package-lock.json", { ...wanted, "node_modules/a": { version: "2.0.0" } });
+    assert.match((await staleness(checkout)).join(), /npm ci/, "another version");
+    lock("package-lock.json", { ...wanted, "node_modules/b": { version: "1.0.0" } });
+    assert.match((await staleness(checkout)).join(), /npm ci/, "a new package");
+    lock("package-lock.json", wanted);
+
+    setModified(source, 60);
+    const { pool } = newPool();
+    await pool.acquire(library); // starts anyway
+    await until("the warning", () => window.warnings.length === 1);
+    assert.match(window.warnings[0], /npm run build:collab/);
+    await pool.dispose();
+    setModified(source, -60);
+  },
+
+  async "Check Setup reports each problem on its own"() {
+    const { checkSetup } = require(path.join(tmp, "setup.cjs"));
+    const { path: configured } = globalThis.deckwerkConfig;
+    const problems = async () => Object.fromEntries((await checkSetup()).map((c) => [c.name, c.problem]));
+    const found = await problems();
+    assert.equal(found["Settings: DeckWerk checkout and Node >= 22"], undefined);
+    assert.equal(found["Private network namespace"], undefined);
+    assert.equal(found["Packages and browser client up to date"], undefined);
+    assert.match(found["Keynote importer"], /setup:importers/); // the stand-in checkout has none
+    globalThis.deckwerkConfig.path = tmp;
+    assert.match((await problems())["Settings: DeckWerk checkout and Node >= 22"], /not a DeckWerk checkout/);
+    globalThis.deckwerkConfig.path = configured;
+  },
+
+  async "recent decks: newest first, one per deck, existing only"() {
+    const { RecentDecks } = require(path.join(tmp, "recent.cjs"));
+    const stored = {};
+    const recent = new RecentDecks({
+      get: (key, fallback) => stored[key] ?? fallback,
+      update: async (key, value) => void (stored[key] = value),
+    });
+    const [a, b] = ["a", "b"].map((name) => path.join(tmp, "decks", name));
+    for (const dir of [a, b]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "deck.json"), "{}");
+    }
+    await recent.add(a);
+    await recent.add(b);
+    assert.deepEqual(recent.list(), [b, a]);
+    const link = path.join(tmp, "decks-link");
+    fs.symlinkSync(path.join(tmp, "decks"), link);
+    await recent.add(path.join(link, "a"));
+    assert.deepEqual(recent.list(), [path.join(link, "a"), b], "the same deck by another path");
+    fs.rmSync(path.join(b, "deck.json"));
+    assert.deepEqual(recent.list(), [path.join(link, "a")]);
+    await recent.remove(path.join(link, "a"));
+    assert.deepEqual(recent.list(), []);
+    for (let i = 0; i < 20; i++) await recent.add(path.join(tmp, `gone-${i}`));
+    assert.equal(stored.recentDecks.length, 15);
+  },
+});
+
 async function main() {
   if (process.argv[2] === "host") {
-    // The "extension host" of the last test: serves the library until it is killed.
+    // The "extension host" of the test that kills it: serves the library until it is killed.
     globalThis.deckwerkConfig.path = path.join(process.env.TEST_TMP, "checkout");
     const { ServerPool } = require(path.join(process.env.TEST_TMP, "server.cjs"));
     const pool = new ServerPool(repo, { appendLine: () => undefined });
