@@ -165,6 +165,11 @@ class DeckServer {
     const proxy = await startProxy(socketPath, (line) => log.appendLine(line));
     const ownerFile = ownerFileOf(root);
     fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, port: proxy.port } satisfies Owner));
+    try {
+      announceToAgents(root, proxy.port);
+    } catch (err) {
+      log.appendLine(`[deckwerk] agents cannot edit the open decks: ${err}`);
+    }
     log.appendLine(`[deckwerk] serving ${root} on 127.0.0.1:${proxy.port} (own uid only)`);
     const server = new DeckServer(proxy.port, child, proxy, runDir, ownerFile);
     child.once("exit", (code, signal) => {
@@ -182,14 +187,17 @@ class DeckServer {
     return this.child.exitCode === null && this.child.signalCode === null;
   }
 
-  /** SIGTERM first: the server saves open decks before it exits. */
+  /**
+   * SIGINT first: the server saves open decks before it exits. Not SIGTERM, which vite
+   * (under vite-node) answers by exiting at once, losing edits of the last second.
+   */
   async stop(): Promise<void> {
     this.stopping = true;
     this.proxy.close();
     fs.rmSync(this.ownerFile, { force: true });
     if (this.alive) {
       const exited = new Promise((resolve) => this.child.once("exit", resolve));
-      killGroup(this.child, "SIGTERM");
+      killGroup(this.child, "SIGINT");
       const timer = setTimeout(() => killGroup(this.child, "SIGKILL"), 10_000);
       await exited;
       clearTimeout(timer);
@@ -205,6 +213,21 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   } catch {
     // group already gone
   }
+}
+
+/**
+ * DeckWerk's server leaves its address in the library, where `slide-agent` finds it and
+ * sends its edits to the live deck; it refuses to edit if the server does not answer.
+ * That address exists only in the namespace, so put the proxy's in its place. The server
+ * removes the file when it stops.
+ */
+function announceToAgents(root: string, port: number): void {
+  const file = path.join(root, ".deckwerk-server.json");
+  if (!fs.existsSync(file)) return; // DeckWerk before 0.3.3: agents write the deck's files
+  const marker = JSON.parse(fs.readFileSync(file, "utf8")) as { url: string };
+  const draft = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(draft, JSON.stringify({ ...marker, url: `http://127.0.0.1:${port}` }, null, 2));
+  fs.renameSync(draft, file); // at once: an agent may be reading it
 }
 
 function ownerFileOf(root: string): string {

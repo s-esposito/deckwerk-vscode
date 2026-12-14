@@ -66,9 +66,12 @@ DeckWerk itself is used as is.
 - **The server is the deck's writer.** Don't open the same deck in the desktop app at
   the same time. A second VS Code window reuses the first window's server, which
   stops when that window closes.
-- **Edits from other tools** (`slide-agent apply`, git) to `deck.json` / `theme.css`
-  are picked up and pushed to the tab. An external write landing within a second of
-  an unsaved edit in the tab loses to it; `.versions/` keeps both sides.
+- **Agents can edit a deck while its tab is open.** `slide-agent` finds the server through
+  `.deckwerk-server.json` and sends its edits there, so they show up in the tab at once
+  and merge with yours. It must run on the same machine, as the same user.
+- **Edits from other tools** (an editor, git) to `deck.json` / `theme.css` are picked up
+  and pushed to the tab. An external write landing within a second of an unsaved edit
+  in the tab loses to it; `.versions/` keeps both sides.
 - **Network filesystems**: DeckWerk notices external edits through file watching, which
   on Lustre/NFS sees only writes made on the same machine. Don't edit an open deck from
   another node.

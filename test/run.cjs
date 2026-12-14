@@ -95,9 +95,18 @@ const tests = {
     assert.ok(body.includes("--no-tutorial"));
     const pid = serverPid();
     await pool.dispose();
-    assert.ok(fs.existsSync(savedFile), "the server was asked to save (SIGTERM)");
+    assert.ok(fs.existsSync(savedFile), "the server was asked to save (SIGINT)");
     assert.ok(!alive(pid));
     await assert.rejects(fetch(`http://127.0.0.1:${port}/`), "the proxy is closed");
+  },
+
+  async "agents are given an address that reaches the server"() {
+    const { pool } = newPool();
+    await pool.acquire(library);
+    const marker = JSON.parse(fs.readFileSync(path.join(library, ".deckwerk-server.json"), "utf8"));
+    assert.match(await (await fetch(marker.url)).text(), /^fake deck server /);
+    assert.equal(marker.token, "secret");
+    assert.equal(marker.pid, serverPid());
   },
 
   async "a deck is not shown before the bridge is up"() {
@@ -165,7 +174,7 @@ const tests = {
     assert.ok(alive(pid));
     host.kill("SIGKILL");
     await until("the orphaned server to stop", () => !alive(pid));
-    assert.ok(fs.existsSync(savedFile), "it was asked to save (SIGTERM), not killed");
+    assert.ok(fs.existsSync(savedFile), "it was asked to save (SIGINT), not killed");
   },
 };
 

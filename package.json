@@ -2,7 +2,7 @@
   "name": "deckwerk-vscode",
   "displayName": "DeckWerk",
   "description": "Open DeckWerk slide decks in a VS Code editor tab: the full DeckWerk editor, served by a private collab server on the extension host.",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "publisher": "s-esposito",
   "license": "MIT",
   "repository": {

@@ -5,7 +5,8 @@
 //
 // It is also the server's watchdog: fd 3 is a pipe from the extension host, which ends
 // when the host dies without stopping us. The server would otherwise run on, orphaned,
-// as the writer of its decks; SIGTERM to our process group makes it save and exit.
+// as the writer of its decks; SIGINT to our process group makes it save and exit (see
+// `stop` in server.ts). `sh` starts us ignoring SIGINT, hence the explicit exit.
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -23,5 +24,8 @@ net
 
 fs.createReadStream("", { fd: 3 })
   .on("error", () => undefined) // no fd 3: run by hand
-  .on("end", () => process.kill(0, "SIGTERM"))
+  .on("end", () => {
+    process.kill(0, "SIGINT");
+    process.exit();
+  })
   .resume();
