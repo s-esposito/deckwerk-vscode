@@ -13,6 +13,10 @@ extension and DeckWerk's server run on the remote machine, only the UI is local.
    cd <deckwerk> && npm ci && npm run build:collab
    ```
 
+   `npm ci` builds DeckWerk's importer environment (`.venv-import`) on the first
+   `python3` (>= 3.10) on PATH. Use one that stays put: not a conda env, which breaks
+   the importers when its Python is upgraded. Repeat this step after updating DeckWerk.
+
 2. Settings (on the remote):
 
    | Setting | Value |
@@ -64,6 +68,17 @@ DeckWerk itself is used as is.
   on Lustre/NFS sees only writes made on the same machine. Don't edit an open deck from
   another node.
 - Hosted decks gain `history.jsonl` and `.versions/` (DeckWerk's edit log and
-  versions): gitignore them if the deck is in a repository.
+  versions), and their library folder `.deckwerk-server.json` (holds an access token):
+  gitignore them if the decks are in a repository.
 - While focus is inside the deck tab, keys go to DeckWerk, not to VS Code
   (Ctrl+P etc.); click outside the tab first.
+
+## Troubleshooting
+
+**"DeckWerk server exited (code 1)"**: *Output › DeckWerk* has the reason. If it is
+"importer failed", the importer environment is broken, usually because the Python it was
+built on changed. Rebuild it in the DeckWerk checkout:
+
+```bash
+rm -rf .venv-import && npm run setup:importers
+```

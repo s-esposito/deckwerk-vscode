@@ -83,11 +83,12 @@ class DeckServer {
 
     const innerPort = LINUX ? INNER_PORT : await freePort();
     const ip = ["/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip"].find((p) => fs.existsSync(p)) ?? "ip";
+    // --no-tutorial: DeckWerk would otherwise write a `~tutorial` deck into the library.
     const script =
       (LINUX ? `${ip} link set lo up && ` : "") +
       `{ "$1" "$2" "$3" ${innerPort} & exec "$1" "$4" ` +
       `--config vitest.config.ts scripts/collab-server.mts "$5" ` +
-      `--host 127.0.0.1 --port ${innerPort} --no-local-agents; }`;
+      `--host 127.0.0.1 --port ${innerPort} --no-local-agents --no-tutorial; }`;
     const args = [
       node,
       path.join(extensionDir, "out", "bridge.mjs"),
