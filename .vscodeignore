@@ -1,5 +1,6 @@
 .vscode/**
 src/**
+test/**
 esbuild.js
 tsconfig.json
 **/*.map

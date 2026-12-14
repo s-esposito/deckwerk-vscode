@@ -2,6 +2,10 @@
 // joins the unix socket the extension connects to with the server's
 // 127.0.0.1:<port>, which exists only in that namespace.
 //   node bridge.mjs <socket path> <port>
+//
+// It is also the server's watchdog: fd 3 is a pipe from the extension host, which ends
+// when the host dies without stopping us. The server would otherwise run on, orphaned,
+// as the writer of its decks; SIGTERM to our process group makes it save and exit.
 import * as fs from "node:fs";
 import * as net from "node:net";
 
@@ -16,3 +20,8 @@ net
     upstream.on("error", () => client.destroy());
   })
   .listen(socketPath);
+
+fs.createReadStream("", { fd: 3 })
+  .on("error", () => undefined) // no fd 3: run by hand
+  .on("end", () => process.kill(0, "SIGTERM"))
+  .resume();

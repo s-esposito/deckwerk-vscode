@@ -2,7 +2,7 @@
   "name": "deckwerk-vscode",
   "displayName": "DeckWerk",
   "description": "Open DeckWerk slide decks in a VS Code editor tab: the full DeckWerk editor, served by a private collab server on the extension host.",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "publisher": "s-esposito",
   "license": "MIT",
   "repository": {
@@ -74,11 +74,13 @@
         "deckwerk.path": {
           "type": "string",
           "default": "",
+          "scope": "machine",
           "description": "DeckWerk source checkout (with `npm ci` and `npm run build:collab` done). Its collab server is what the editor tab shows."
         },
         "deckwerk.nodePath": {
           "type": "string",
           "default": "",
+          "scope": "machine",
           "description": "Folder holding a Node >= 22 `node` binary, for DeckWerk's server. When empty, `node` on PATH."
         }
       }
@@ -88,6 +90,7 @@
     "build": "node esbuild.js",
     "watch": "node esbuild.js --watch",
     "lint": "tsc --noEmit -p ./",
+    "test": "npm run build && node test/run.cjs",
     "vscode:prepublish": "npm run build",
     "package": "vsce package"
   },

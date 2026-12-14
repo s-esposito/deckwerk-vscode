@@ -20,6 +20,8 @@ import { Proxy, startProxy } from "./proxy";
 const INNER_PORT = 5800;
 const READY_TIMEOUT_MS = 120_000;
 const IDLE_STOP_MS = 30_000;
+/** How much of the server's stderr a start failure quotes. */
+const ERROR_TAIL_LINES = 15;
 // The namespace (and /proc, which the proxy reads) exist only on Linux. Elsewhere, e.g. a
 // local macOS VS Code, the server runs on loopback on a free port: single-user, so the
 // namespace and the uid check are not needed.
@@ -45,6 +47,8 @@ interface Owner {
 }
 
 class DeckServer {
+  private stopping = false;
+
   private constructor(
     readonly port: number,
     private readonly child: ChildProcess,
@@ -53,7 +57,13 @@ class DeckServer {
     private readonly ownerFile: string,
   ) {}
 
-  static async start(root: string, extensionDir: string, log: vscode.OutputChannel): Promise<DeckServer> {
+  /** `onExit` is called if the server later exits without `stop()`. */
+  static async start(
+    root: string,
+    extensionDir: string,
+    log: vscode.OutputChannel,
+    onExit: () => void,
+  ): Promise<DeckServer> {
     const cfg = vscode.workspace.getConfiguration("deckwerk");
     const checkout = cfg.get<string>("path")?.trim();
     if (!checkout) throw new Error("Set `deckwerk.path` to your DeckWerk checkout.");
@@ -62,7 +72,12 @@ class DeckServer {
     }
     const nodeDir = cfg.get<string>("nodePath")?.trim() ?? "";
     const node = nodeDir ? path.join(nodeDir, "node") : "node";
-    const version = execFileSync(node, ["--version"], { encoding: "utf8" }).trim();
+    let version: string;
+    try {
+      version = execFileSync(node, ["--version"], { encoding: "utf8" }).trim();
+    } catch {
+      throw new Error(`Cannot run \`${node}\`: set \`deckwerk.nodePath\` to a folder with Node >= 22.`);
+    }
     if (Number(version.slice(1).split(".")[0]) < 22) {
       throw new Error(`DeckWerk needs Node >= 22, \`${node}\` is ${version}: set \`deckwerk.nodePath\`.`);
     }
@@ -75,7 +90,7 @@ class DeckServer {
     // Run as uid 0 inside the namespace, where Electron refuses to start sandboxed.
     const env: NodeJS.ProcessEnv = {
       ...process.env,
-      PATH: [ffmpegShim(checkout, runDir), nodeDir, process.env.PATH].filter(Boolean).join(":"),
+      PATH: [ffmpegShim(checkout, runDir), nodeDir, process.env.PATH].filter(Boolean).join(path.delimiter),
       ELECTRON_DISABLE_SANDBOX: "1",
     };
     // The extension host is itself Electron-as-Node; DeckWerk's Electron helpers must not be.
@@ -98,6 +113,8 @@ class DeckServer {
     ];
     log.appendLine(`[deckwerk] starting the server for ${root}`);
     // Its own process group, so stopping it also stops the bridge and Electron helpers.
+    // fd 3 is a pipe nobody writes to: it ends when this extension host dies, which is
+    // how the bridge learns to stop a server we can no longer stop ourselves.
     const [command, ...commandArgs] = [
       ...(LINUX ? ["unshare", "--user", "--map-root-user", "--net"] : []),
       ...["sh", "-c", script, "sh", ...args],
@@ -106,13 +123,21 @@ class DeckServer {
       cwd: checkout,
       env,
       detached: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["ignore", "pipe", "pipe", "pipe"],
     });
-    readline.createInterface({ input: child.stderr! }).on("line", (line) => log.appendLine(line));
+    child.stdio[3]!.on("error", () => undefined);
+    const tail: string[] = [];
+    readline.createInterface({ input: child.stderr! }).on("line", (line) => {
+      log.appendLine(line);
+      tail.push(line);
+      if (tail.length > ERROR_TAIL_LINES) tail.shift();
+    });
 
     try {
       await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error("DeckWerk server did not start in time")), READY_TIMEOUT_MS);
+        // The reason is whatever the server last wrote to stderr.
+        const fail = (what: string) => reject(new Error([what, ...tail].join("\n")));
+        const timer = setTimeout(() => fail("DeckWerk server did not start in time"), READY_TIMEOUT_MS);
         readline.createInterface({ input: child.stdout! }).on("line", (line) => {
           log.appendLine(line);
           if (line.startsWith("{") && line.includes('"status":"serving"')) {
@@ -120,9 +145,15 @@ class DeckServer {
             resolve();
           }
         });
-        child.once("exit", (code) => {
+        // e.g. no `unshare`: without this listener the error would be thrown in the extension host.
+        child.once("error", (err) => {
           clearTimeout(timer);
-          reject(new Error(`DeckWerk server exited (code ${code}); see Output › DeckWerk`));
+          fail(`Cannot start the DeckWerk server: ${err.message}`);
+        });
+        child.once("exit", (code, signal) => {
+          clearTimeout(timer);
+          // A moment for the last of stderr, which can arrive after the exit.
+          setTimeout(() => fail(`DeckWerk server exited (${signal ?? `code ${code}`})`), 200);
         });
       });
     } catch (err) {
@@ -135,7 +166,16 @@ class DeckServer {
     const ownerFile = ownerFileOf(root);
     fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, port: proxy.port } satisfies Owner));
     log.appendLine(`[deckwerk] serving ${root} on 127.0.0.1:${proxy.port} (own uid only)`);
-    return new DeckServer(proxy.port, child, proxy, runDir, ownerFile);
+    const server = new DeckServer(proxy.port, child, proxy, runDir, ownerFile);
+    child.once("exit", (code, signal) => {
+      if (server.stopping) return;
+      log.appendLine(`[deckwerk] the server for ${root} exited on its own (${signal ?? `code ${code}`})`);
+      // Other windows must not be sent to a dead server.
+      proxy.close();
+      fs.rmSync(ownerFile, { force: true });
+      onExit();
+    });
+    return server;
   }
 
   get alive(): boolean {
@@ -144,9 +184,10 @@ class DeckServer {
 
   /** SIGTERM first: the server saves open decks before it exits. */
   async stop(): Promise<void> {
+    this.stopping = true;
     this.proxy.close();
     fs.rmSync(this.ownerFile, { force: true });
-    if (this.child.exitCode === null) {
+    if (this.alive) {
       const exited = new Promise((resolve) => this.child.once("exit", resolve));
       killGroup(this.child, "SIGTERM");
       const timer = setTimeout(() => killGroup(this.child, "SIGKILL"), 10_000);
@@ -210,28 +251,37 @@ export class ServerPool {
   private servers = new Map<string, Promise<DeckServer>>();
   private users = new Map<string, number>();
   private idle = new Map<string, NodeJS.Timeout>();
+  /** Servers on their way down: a library is not served again until its last server is gone. */
+  private stopping = new Map<string, Promise<void>>();
+  private readonly exited = new vscode.EventEmitter<string>();
+  /** Fires with the library of a server of this window that exited on its own. */
+  readonly onDidExit = this.exited.event;
 
   constructor(
     private readonly extensionDir: string,
     private readonly log: vscode.OutputChannel,
   ) {}
 
+  showLog(): void {
+    this.log.show(true);
+  }
+
   /** The proxy port serving `root`; pair every call with `release(root)`. */
   async acquire(root: string): Promise<number> {
     clearTimeout(this.idle.get(root));
     this.idle.delete(root);
     this.users.set(root, (this.users.get(root) ?? 0) + 1);
+    await this.stopping.get(root);
     let server = this.servers.get(root);
     // A server that died on its own (see Output › DeckWerk) is started again.
     if (server && !(await server.then((s) => s.alive, () => false))) {
-      void server.then((s) => s.stop(), () => undefined);
-      this.servers.delete(root);
+      await this.stop(root);
       server = undefined;
     }
     if (!server) {
       const elsewhere = runningElsewhere(root);
       if (elsewhere !== null) return elsewhere;
-      server = DeckServer.start(root, this.extensionDir, this.log);
+      server = DeckServer.start(root, this.extensionDir, this.log, () => this.exited.fire(root));
       this.servers.set(root, server);
       server.catch(() => this.servers.delete(root));
     }
@@ -250,16 +300,25 @@ export class ServerPool {
     this.idle.set(root, setTimeout(() => void this.stop(root), IDLE_STOP_MS));
   }
 
-  private async stop(root: string): Promise<void> {
+  private stop(root: string): Promise<void> {
     const server = this.servers.get(root);
     this.servers.delete(root);
     this.idle.delete(root);
+    if (!server) return this.stopping.get(root) ?? Promise.resolve();
     this.log.appendLine(`[deckwerk] stopping the server for ${root}`);
-    await (await server?.catch(() => undefined))?.stop();
+    const done = server
+      .then((s) => s.stop(), () => undefined)
+      .finally(() => {
+        if (this.stopping.get(root) === done) this.stopping.delete(root);
+      });
+    this.stopping.set(root, done);
+    return done;
   }
 
   async dispose(): Promise<void> {
     for (const timer of this.idle.values()) clearTimeout(timer);
     await Promise.all([...this.servers.keys()].map((root) => this.stop(root)));
+    await Promise.all(this.stopping.values());
+    this.exited.dispose();
   }
 }

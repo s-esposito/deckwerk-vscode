@@ -24,8 +24,14 @@ export function activate(context: vscode.ExtensionContext) {
       supportsMultipleEditorsPerDocument: true,
     }),
     // Explorer: a deck folder, or its deck.json.
-    vscode.commands.registerCommand("deckwerk.open", (uri?: vscode.Uri) => {
-      const target = uri?.fsPath ?? vscode.window.activeTextEditor?.document.uri.fsPath;
+    vscode.commands.registerCommand("deckwerk.open", async (uri?: vscode.Uri) => {
+      // From the Command Palette there is no uri: the deck.json being edited, else ask.
+      const active = vscode.window.activeTextEditor?.document.uri;
+      const target = (
+        uri ??
+        (active && path.basename(active.fsPath) === "deck.json" ? active : undefined) ??
+        (await vscode.window.showOpenDialog({ canSelectFolders: true, openLabel: "Open in DeckWerk" }))?.[0]
+      )?.fsPath;
       if (!target) return;
       const deckDir = path.basename(target) === "deck.json" ? path.dirname(target) : target;
       if (!fs.existsSync(path.join(deckDir, "deck.json"))) {

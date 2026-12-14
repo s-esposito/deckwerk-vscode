@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { ServerPool } from "./server";
@@ -11,30 +12,64 @@ import { ServerPool } from "./server";
 const deckUrls = new Map<vscode.WebviewPanel, vscode.Uri>();
 
 export async function showDeck(panel: vscode.WebviewPanel, deckDir: string, pool: ServerPool): Promise<void> {
-  const root = path.dirname(deckDir);
-  const deckId = path.basename(deckDir);
+  // The real path: a library reached through a symlink must not get a second server.
+  const real = fs.realpathSync(deckDir);
+  const root = path.dirname(real);
+  const deckId = path.basename(real);
   panel.webview.options = { enableScripts: true };
-  panel.webview.html = message(`Starting DeckWerk for ${deckId}…`);
 
-  let acquired = false;
-  panel.onDidDispose(() => {
-    deckUrls.delete(panel);
-    if (acquired) pool.release(root);
-  });
-  try {
-    const port = await pool.acquire(root);
-    acquired = true;
-    const external = await vscode.env.asExternalUri(vscode.Uri.parse(`http://localhost:${port}/`));
-    const url = external.with({
-      query: `deck=${encodeURIComponent(deckId)}&name=${encodeURIComponent(os.userInfo().username)}`,
-    });
-    deckUrls.set(panel, url);
-    panel.webview.html = frame(url);
-  } catch (err) {
-    const text = err instanceof Error ? err.message : String(err);
+  let held = false; // this tab counts as a user of the library's server
+  let loading = false;
+  let closed = false;
+
+  const load = async () => {
+    if (held || loading || closed) return;
+    loading = true;
+    panel.webview.html = message(`Starting DeckWerk for ${deckId}…`);
+    try {
+      const port = await pool.acquire(root);
+      if (closed) return pool.release(root);
+      held = true;
+      const external = await vscode.env.asExternalUri(vscode.Uri.parse(`http://localhost:${port}/`));
+      const url = external.with({
+        query: `deck=${encodeURIComponent(deckId)}&name=${encodeURIComponent(os.userInfo().username)}`,
+      });
+      deckUrls.set(panel, url);
+      panel.webview.html = frame(url);
+    } catch (err) {
+      if (held) pool.release(root);
+      held = false;
+      if (!closed) fail(err instanceof Error ? err.message : String(err));
+    } finally {
+      loading = false;
+    }
+  };
+
+  /** `text`: what happened, then any detail on further lines. */
+  const fail = (text: string) => {
     panel.webview.html = message(text);
-    void vscode.window.showErrorMessage(`DeckWerk: ${text}`);
-  }
+    void vscode.window
+      .showErrorMessage(`DeckWerk: ${text.split("\n")[0]}`, "Retry", "Show Output")
+      .then((choice) => {
+        if (choice === "Show Output") pool.showLog();
+        if (choice === "Retry") void load();
+      });
+  };
+
+  const exits = pool.onDidExit((exited) => {
+    if (exited !== root || !held) return;
+    held = false;
+    deckUrls.delete(panel);
+    pool.release(root);
+    fail("The DeckWerk server stopped unexpectedly.\nEdits it had saved are in the deck folder.");
+  });
+  panel.onDidDispose(() => {
+    closed = true;
+    exits.dispose();
+    deckUrls.delete(panel);
+    if (held) pool.release(root);
+  });
+  await load();
 }
 
 export function activeDeckUrl(): vscode.Uri | undefined {
@@ -64,7 +99,7 @@ function message(text: string): string {
 <head>
   <meta charset="utf-8" />
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
-  <style>body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 2em; }</style>
+  <style>body { font-family: var(--vscode-font-family); color: var(--vscode-foreground); padding: 2em; white-space: pre-wrap; }</style>
 </head>
 <body><p>${escapeHtml(text)}</p></body>
 </html>`;

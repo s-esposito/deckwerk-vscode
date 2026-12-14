@@ -25,7 +25,8 @@ extension and DeckWerk's server run on the remote machine, only the UI is local.
    | `deckwerk.nodePath` | a folder with Node >= 22's `node`, if `node` on PATH is older |
 
 3. Install: `npm install && npm run package`, then *Extensions › … › Install from
-   VSIX…*. For development, open this folder and press F5.
+   VSIX…*. For development, open this folder and press F5; `npm test` checks the
+   server handling (namespace, bridge, proxy) against a stand-in for DeckWerk's server.
 
 ## Use
 
@@ -39,7 +40,8 @@ extension and DeckWerk's server run on the remote machine, only the UI is local.
 The extension runs DeckWerk's headless collaboration server (`scripts/collab-server.mts`),
 one per library (the folder that holds the deck folder), and frames its browser
 editor in a webview through VS Code's port forwarding. The server stops 30 s
-after its last tab closes, saving open decks first.
+after its last tab closes, saving open decks first; it is also told to save and stop
+if the extension host dies. If the server itself dies, its tabs say so and offer a retry.
 
 The server has no authentication, and a cluster node is shared, so it is never
 reachable by other users:
@@ -75,8 +77,8 @@ DeckWerk itself is used as is.
 
 ## Troubleshooting
 
-**"DeckWerk server exited (code 1)"**: *Output › DeckWerk* has the reason. If it is
-"importer failed", the importer environment is broken, usually because the Python it was
+**"DeckWerk server exited (code 1)"**: the tab shows the server's last output, and
+*Output › DeckWerk* all of it. If the reason is "importer failed", the importer environment is broken, usually because the Python it was
 built on changed. Rebuild it in the DeckWerk checkout:
 
 ```bash
